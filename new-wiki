@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""
+new-wiki — bootstrap a new LLM wiki instance that consumes this engine.
+
+Creates the vault directory structure, copies the page templates, stamps the
+seed meta pages (index / log / memory / context / CLAUDE), initializes git, and
+mounts the engine at engine/ (as a submodule when a source URL/path is known).
+
+Usage:
+    ./new-wiki <target-dir> [--name "Human Name"] [--engine <url-or-path>] [--no-git]
+
+Examples:
+    ./new-wiki ~/dev/team-wiki --name "Team Knowledge Wiki"
+    ./new-wiki ./scratch-wiki --name "Scratch" --engine /abs/path/to/llmwiki-kit
+
+Engine mounting:
+    --engine <url>   git submodule add <url> engine   (the shareable path)
+    --engine <path>  submodule from a local repo       (handy for testing)
+    (omitted)        derive from this engine's `origin` remote; if none, the
+                     engine is COPIED into engine/ and you're told how to convert
+                     it to a submodule once it has a remote.
+"""
+
+import datetime
+import os
+import shutil
+import subprocess
+import sys
+
+ENGINE = os.path.dirname(os.path.realpath(__file__))
+
+WIKI_SUBDIRS = ["entities", "concepts", "projects", "decisions",
+                "patterns", "synthesis", "comparisons", ".templates"]
+RAW_SUBDIRS = ["claude-desktop", "claude-code", "artifacts", "web-clips", "assets"]
+SEED_PAGES = ["index.md", "log.md", "memory.md", "context.md", "CLAUDE.md"]
+
+
+def die(msg):
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def run(cmd, cwd):
+    return subprocess.run(cmd, cwd=cwd, check=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def stamp(text, name, date):
+    return text.replace("{{NAME}}", name).replace("{{DATE}}", date)
+
+
+def main(argv):
+    if not argv or argv[0].startswith("--"):
+        print(__doc__.strip())
+        return 1
+    target = os.path.abspath(argv[0])
+    name = "LLM Wiki"
+    engine_src = None
+    do_git = "--no-git" not in argv
+    if "--name" in argv:
+        name = argv[argv.index("--name") + 1]
+    if "--engine" in argv:
+        engine_src = argv[argv.index("--engine") + 1]
+
+    if os.path.exists(target) and os.listdir(target):
+        die(f"{target} exists and is not empty")
+
+    date = datetime.date.today().isoformat()
+    tpl = os.path.join(ENGINE, "templates")
+
+    # 1. directory structure
+    for d in WIKI_SUBDIRS:
+        os.makedirs(os.path.join(target, "wiki", d), exist_ok=True)
+    for d in RAW_SUBDIRS:
+        os.makedirs(os.path.join(target, "raw", d), exist_ok=True)
+    for root, _, _ in os.walk(os.path.join(target, "wiki")):
+        open(os.path.join(root, ".gitkeep"), "a").close()
+
+    # 2. page templates
+    for f in os.listdir(os.path.join(tpl, "page")):
+        shutil.copy(os.path.join(tpl, "page", f),
+                    os.path.join(target, "wiki", ".templates", f))
+
+    # 3. seed meta pages (with {{NAME}}/{{DATE}} filled)
+    for f in SEED_PAGES:
+        with open(os.path.join(tpl, f), encoding="utf-8") as fh:
+            content = stamp(fh.read(), name, date)
+        with open(os.path.join(target, f), "w", encoding="utf-8") as fh:
+            fh.write(content)
+
+    # 4. .gitignore for generated artifacts
+    with open(os.path.join(target, ".gitignore"), "w", encoding="utf-8") as fh:
+        fh.write("engine/viewer/manifest.json\n/export/\n")
+
+    # 5. git + engine mount
+    if do_git:
+        run(["git", "init", "-q"], target)
+
+    if engine_src is None:
+        try:
+            engine_src = run(["git", "remote", "get-url", "origin"], ENGINE).stdout.strip()
+        except Exception:
+            engine_src = None
+
+    mounted = "none"
+    if do_git and engine_src:
+        try:
+            run(["git", "submodule", "add", engine_src, "engine"], target)
+            mounted = f"submodule ({engine_src})"
+        except subprocess.CalledProcessError as e:
+            print(e.stdout)
+            print("submodule add failed — falling back to a copy.")
+            shutil.copytree(ENGINE, os.path.join(target, "engine"),
+                            ignore=shutil.ignore_patterns(".git", "manifest.json"))
+            mounted = "copy (engine had no reachable remote)"
+    else:
+        shutil.copytree(ENGINE, os.path.join(target, "engine"),
+                        ignore=shutil.ignore_patterns(".git", "manifest.json"))
+        mounted = "copy (no engine remote known)"
+
+    print(f"\n✓ Created wiki '{name}' at {target}")
+    print(f"  engine: {mounted}")
+    print("\nNext steps:")
+    print(f"  cd {target}")
+    print("  ./engine/serve            # open the offline viewer")
+    print("  ./engine/search <query>   # search once you add pages")
+    if mounted.startswith("copy"):
+        print("\n  NOTE: engine was copied, not submoduled. Once the engine has a")
+        print("  git remote, replace the copy with:")
+        print("    rm -rf engine && git submodule add <engine-url> engine")
+    print("\n  Then add sources to raw/ and follow the Ingest workflow in CLAUDE.md.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

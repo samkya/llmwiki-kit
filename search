@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""
+Research Wiki search CLI — stdlib only, no dependencies.
+
+Engine tool. Resolves the vault it belongs to as the parent of the engine
+directory (i.e. when mounted at <vault>/engine/, the vault is <vault>/), or
+$WIKI_VAULT if set. Searches <vault>/wiki across filenames, frontmatter
+(title / type / tags), and page body; frontmatter and filename hits rank above
+body hits.
+
+Usage (from a wiki that mounts this engine at engine/):
+    ./engine/search <query>              # search wiki/ (default)
+    ./engine/search <query> --raw        # also search raw/ source documents
+    ./engine/search <query> --all        # search the whole vault
+    ./engine/search <query> --files      # only list matching files
+    ./engine/search <query> --type synthesis   # restrict to a page type
+"""
+
+import os
+import re
+import sys
+
+_TTY = sys.stdout.isatty()
+def _c(code): return code if _TTY else ""
+BLUE, GREEN, YELLOW, RED, DIM, BOLD, END = (
+    _c("\033[94m"), _c("\033[92m"), _c("\033[93m"),
+    _c("\033[91m"), _c("\033[2m"), _c("\033[1m"), _c("\033[0m"),
+)
+
+ENGINE = os.path.dirname(os.path.realpath(__file__))
+VAULT = os.environ.get("WIKI_VAULT") or os.path.dirname(ENGINE)
+
+
+def print_help():
+    print(__doc__.strip())
+
+
+def parse_frontmatter(text):
+    m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n(.*)$", text, re.DOTALL)
+    if not m:
+        return {}, text
+    fm, body = {}, m.group(2)
+    for line in m.group(1).splitlines():
+        if ":" in line:
+            key, _, val = line.partition(":")
+            fm[key.strip().lower()] = val.strip()
+    return fm, body
+
+
+def iter_md_files(dirs):
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        for root, subdirs, files in os.walk(d):
+            subdirs[:] = [s for s in subdirs if not s.startswith(".")]
+            for f in files:
+                if f.endswith(".md"):
+                    yield os.path.join(root, f)
+
+
+def highlight(line, query):
+    return re.sub(re.escape(query),
+                  lambda m: f"{YELLOW}{BOLD}{m.group(0)}{END}",
+                  line, flags=re.IGNORECASE)
+
+
+def main(argv):
+    type_filter = None
+    if "--type" in argv:
+        ti = argv.index("--type")
+        if ti + 1 >= len(argv):
+            print(f"{RED}--type requires a value{END}", file=sys.stderr)
+            return 1
+        type_filter = argv[ti + 1].lower()
+        argv = argv[:ti] + argv[ti + 2:]
+
+    flags = {a for a in argv if a.startswith("--")}
+    args = [a for a in argv if not a.startswith("--")]
+    if not args:
+        print_help()
+        return 1
+    query = " ".join(args).strip()
+    q = query.lower()
+
+    if "--all" in flags:
+        dirs = [VAULT]
+    elif "--raw" in flags:
+        dirs = [os.path.join(VAULT, "wiki"), os.path.join(VAULT, "raw")]
+    else:
+        dirs = [os.path.join(VAULT, "wiki")]
+    files_only = "--files" in flags
+
+    print(f"{BLUE}Searching for {BOLD}'{query}'{END}{BLUE} "
+          f"in {', '.join(os.path.relpath(d, VAULT) for d in dirs)}"
+          f"{f' (type={type_filter})' if type_filter else ''}...{END}\n")
+
+    strong, weak, total = [], [], 0
+    for path in iter_md_files(dirs):
+        rel = os.path.relpath(path, VAULT)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except Exception as e:
+            print(f"{RED}Warning: could not read {rel} ({e}){END}", file=sys.stderr)
+            continue
+
+        fm, body = parse_frontmatter(text)
+        if type_filter and fm.get("type", "").lower() != type_filter:
+            continue
+
+        fname = os.path.basename(path)
+        title = fm.get("title", "")
+        tags = fm.get("tags", "")
+        meta_hit = q in fname.lower() or q in title.lower() or q in tags.lower()
+        line_hits = [(i, l.strip()) for i, l in enumerate(body.splitlines(), 1)
+                     if q in l.lower()]
+        if not meta_hit and not line_hits:
+            continue
+
+        block = []
+        label = f"{BOLD}{rel}{END}"
+        if title:
+            label += f"  {DIM}— {title}{END}"
+        if fm.get("type"):
+            label = f"{GREEN}[{fm['type']}]{END} " + label
+        block.append(label)
+        if not files_only:
+            for i, l in line_hits[:5]:
+                block.append(f"  {DIM}{i}:{END} {highlight(l, query)}")
+            if len(line_hits) > 5:
+                block.append(f"  {DIM}... +{len(line_hits) - 5} more line(s){END}")
+        total += 1 + len(line_hits)
+        (strong if meta_hit else weak).append("\n".join(block))
+
+    for group in (strong, weak):
+        for b in group:
+            print(b + ("\n" if not files_only else ""))
+    n = len(strong) + len(weak)
+    print(f"{BLUE}Found {BOLD}{n}{END}{BLUE} matching page(s), {total} total hit(s).{END}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Research Wiki</title>
+  <!-- Fully offline: no CDN, no external fonts, no network calls (fully local). -->
+  <link rel="stylesheet" href="style.css">
+  <script src="vendor/marked.min.js"></script>
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <header class="sb-head">
+        <div class="brand"><span class="dot"></span> Research Wiki</div>
+        <button id="theme" class="theme-btn" title="Toggle theme">◐</button>
+      </header>
+      <input id="filter" type="search" placeholder="Filter pages…  (press /)" autocomplete="off">
+      <div id="results" class="results" hidden></div>
+      <nav id="nav" class="nav"><div class="loading">Loading index…</div></nav>
+      <footer class="sb-foot" id="stats"></footer>
+    </aside>
+    <main id="main">
+      <div class="crumb" id="crumb"></div>
+      <article id="content" class="markdown"><div class="loading">Loading…</div></article>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
